@@ -1,0 +1,34 @@
+# Environment
+.venv/
+venv/
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Runtime data (kept out of git; folders are preserved with .gitkeep)
+data/*
+!data/.gitkeep
+logs/
+datasets/raw/*
+datasets/annotated/*
+datasets/processed/*
+!datasets/*/.gitkeep
+trained_models/*
+!trained_models/.gitkeep
+inspection_results/*
+!inspection_results/.gitkeep
+reports/*
+!reports/.gitkeep
+scripts/sample_images/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

@@ -1,0 +1,12 @@
+# Packages this project needs that are NOT already in your .venv:
+fastapi>=0.110
+uvicorn[standard]>=0.27
+python-multipart>=0.0.9      # required by FastAPI for file uploads
+pytest>=8.0                  # tests
+httpx>=0.27                  # required by FastAPI's TestClient
+
+# Already installed in your environment - listed for reference only, so pip never touches
+# your CUDA build of PyTorch:
+#   pillow (installed with ultralytics / matplotlib), torch, ultralytics, opencv-python,
+#   scikit-learn, pandas, matplotlib
+pillow>=10.0
