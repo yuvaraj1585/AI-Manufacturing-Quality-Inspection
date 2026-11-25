@@ -27,7 +27,12 @@ async function request(path, { method = "GET", body, form } = {}) {
   const data = await response.json().catch(() => null);
   if (!response.ok) {
     const err = data?.error;
-    throw new ApiError(err?.message ?? `Request failed (${response.status})`, response.status, err?.code, err?.details);
+    let message = err?.message ?? `Request failed (${response.status})`;
+    if (Array.isArray(err?.details) && err.details.length > 0) {
+      const detailText = err.details.map((d) => d.message || d.field).filter(Boolean).join(" ");
+      if (detailText) message = `${message} ${detailText}`;
+    }
+    throw new ApiError(message, response.status, err?.code, err?.details);
   }
   return data;
 }

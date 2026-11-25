@@ -4,6 +4,19 @@ import { formatBytes, formatDate, STATUS_LABELS, useDebounced, useLoad, useNotic
 import { Empty, ErrorNote, Modal, PageHead, StatusChip } from "../components/ui.jsx";
 
 const PAGE = 24;
+const MIN_BOX = 0.01;
+const HANDLES = ["nw", "n", "ne", "w", "e", "sw", "s", "se"];
+
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
+const round6 = (v) => Math.round(v * 1e6) / 1e6;
+
+function normalizeBoxForSave(b) {
+  const x = round6(clamp01(b.x));
+  const y = round6(clamp01(b.y));
+  const width = round6(Math.max(0.0001, Math.min(1 - x, b.width)));
+  const height = round6(Math.max(0.0001, Math.min(1 - y, b.height)));
+  return { category_id: Number(b.category_id), x, y, width, height };
+}
 
 function AnnotationEditor({ image, onSaved }) {
   const notify = useNotice();
@@ -11,13 +24,24 @@ function AnnotationEditor({ image, onSaved }) {
   const [result, setResult] = useState("NG");
   const [boxes, setBoxes] = useState([]);
   const [categoryId, setCategoryId] = useState("");
+  const [selectedIndex, setSelectedIndex] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
   const [drawing, setDrawing] = useState(null);
-  const start = useRef(null);
+  const overlayRef = useRef(null);
+  const interactionRef = useRef(null);
 
   useEffect(() => {
     let alive = true;
+    setLoading(true);
+    setError(null);
+    setBoxes([]);
+    setResult("NG");
+    setSelectedIndex(null);
+    setDrawing(null);
+    interactionRef.current = null;
+
     Promise.all([api.categories(image.product_id), api.imageAnnotations(image.id)])
       .then(([cats, saved]) => {
         if (!alive) return;
@@ -29,115 +53,356 @@ function AnnotationEditor({ image, onSaved }) {
           setBoxes(saved.annotations.map((b) => ({ ...b, category_id: String(b.category_id) })));
         }
       })
-      .catch((err) => notify(err.message, "error"))
+      .catch((err) => {
+        if (!alive) return;
+        setError(err.message);
+        notify(err.message, "error");
+      })
       .finally(() => alive && setLoading(false));
     return () => { alive = false; };
   }, [image.id, image.product_id, notify]);
 
-  const point = (event) => {
-    const rect = event.currentTarget.getBoundingClientRect();
+  const removeBox = (index) => {
+    setBoxes((old) => old.filter((_, n) => n !== index));
+    setSelectedIndex((sel) => {
+      if (sel === null) return null;
+      if (sel === index) return null;
+      return sel > index ? sel - 1 : sel;
+    });
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (selectedIndex === null || result !== "NG" || saving || loading) return;
+      const tag = e.target?.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        removeBox(selectedIndex);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedIndex, result, saving, loading]);
+
+  const getPoint = (clientX, clientY) => {
+    const rect = overlayRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
     return {
-      x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
-      y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)),
+      x: clamp01((clientX - rect.left) / rect.width),
+      y: clamp01((clientY - rect.top) / rect.height),
     };
   };
+
   const beginDraw = (event) => {
     if (result !== "NG" || !categoryId || loading || saving) return;
+    if (event.button !== undefined && event.button !== 0) return;
     event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    start.current = point(event);
-    setDrawing({ ...start.current, width: 0, height: 0 });
+    setSelectedIndex(null);
+    overlayRef.current?.setPointerCapture?.(event.pointerId);
+    const p = getPoint(event.clientX, event.clientY);
+    interactionRef.current = { type: "draw", start: p };
+    setDrawing({ x: p.x, y: p.y, width: 0, height: 0 });
   };
-  const moveDraw = (event) => {
-    if (!start.current) return;
-    const p = point(event);
-    const x = Math.min(start.current.x, p.x);
-    const y = Math.min(start.current.y, p.y);
-    setDrawing({ x, y, width: Math.abs(p.x - start.current.x), height: Math.abs(p.y - start.current.y) });
+
+  const beginMove = (event, index) => {
+    event.stopPropagation();
+    if (result !== "NG" || loading || saving) return;
+    if (event.button !== undefined && event.button !== 0) return;
+    event.preventDefault();
+    setSelectedIndex(index);
+    overlayRef.current?.setPointerCapture?.(event.pointerId);
+    const p = getPoint(event.clientX, event.clientY);
+    interactionRef.current = { type: "move", index, start: p, orig: { ...boxes[index] } };
   };
-  const endDraw = (event) => {
-    if (!start.current) return;
-    const p = point(event);
-    const x = Math.min(start.current.x, p.x);
-    const y = Math.min(start.current.y, p.y);
-    const width = Math.abs(p.x - start.current.x);
-    const height = Math.abs(p.y - start.current.y);
-    if (width >= 0.008 && height >= 0.008) {
-      setBoxes((old) => [...old, { x, y, width, height, category_id: categoryId }]);
+
+  const beginResize = (event, index, handle) => {
+    event.stopPropagation();
+    if (result !== "NG" || loading || saving) return;
+    if (event.button !== undefined && event.button !== 0) return;
+    event.preventDefault();
+    setSelectedIndex(index);
+    overlayRef.current?.setPointerCapture?.(event.pointerId);
+    const p = getPoint(event.clientX, event.clientY);
+    interactionRef.current = { type: "resize", index, handle, start: p, orig: { ...boxes[index] } };
+  };
+
+  const onPointerMove = (event) => {
+    const active = interactionRef.current;
+    if (!active) return;
+    const p = getPoint(event.clientX, event.clientY);
+
+    if (active.type === "draw") {
+      const x = Math.min(active.start.x, p.x);
+      const y = Math.min(active.start.y, p.y);
+      setDrawing({ x, y, width: Math.abs(p.x - active.start.x), height: Math.abs(p.y - active.start.y) });
+      return;
     }
-    start.current = null;
+
+    if (active.type === "move") {
+      const dx = p.x - active.start.x;
+      const dy = p.y - active.start.y;
+      const { orig, index } = active;
+      const x = Math.max(0, Math.min(1 - orig.width, orig.x + dx));
+      const y = Math.max(0, Math.min(1 - orig.height, orig.y + dy));
+      setBoxes((old) => old.map((b, i) => (i === index ? { ...b, x, y } : b)));
+      return;
+    }
+
+    if (active.type === "resize") {
+      const { orig, index, handle } = active;
+      let left = orig.x;
+      let top = orig.y;
+      let right = orig.x + orig.width;
+      let bottom = orig.y + orig.height;
+
+      if (handle.includes("w")) left = Math.max(0, Math.min(right - MIN_BOX, p.x));
+      if (handle.includes("e")) right = Math.min(1, Math.max(left + MIN_BOX, p.x));
+      if (handle.includes("n")) top = Math.max(0, Math.min(bottom - MIN_BOX, p.y));
+      if (handle.includes("s")) bottom = Math.min(1, Math.max(top + MIN_BOX, p.y));
+
+      const next = { x: left, y: top, width: right - left, height: bottom - top };
+      setBoxes((old) => old.map((b, i) => (i === index ? { ...b, ...next } : b)));
+    }
+  };
+
+  const endInteraction = (event) => {
+    const active = interactionRef.current;
+    if (!active) return;
+    if (active.type === "draw") {
+      const p = getPoint(event.clientX, event.clientY);
+      const x = Math.min(active.start.x, p.x);
+      const y = Math.min(active.start.y, p.y);
+      const width = Math.abs(p.x - active.start.x);
+      const height = Math.abs(p.y - active.start.y);
+      if (width >= MIN_BOX && height >= MIN_BOX) {
+        setBoxes((old) => {
+          const next = [...old, { x, y, width, height, category_id: categoryId }];
+          setSelectedIndex(next.length - 1);
+          return next;
+        });
+      }
+      setDrawing(null);
+    }
+    interactionRef.current = null;
+  };
+
+  const cancelInteraction = () => {
+    interactionRef.current = null;
     setDrawing(null);
   };
+
+  const updateBoxCategory = (index, newCategoryId) => {
+    setBoxes((old) => old.map((b, i) => (i === index ? { ...b, category_id: String(newCategoryId) } : b)));
+  };
+
+  const clearBoxes = () => {
+    setBoxes([]);
+    setSelectedIndex(null);
+  };
+
   const save = async () => {
+    if (saving || loading) return;
+    setError(null);
+    if (result === "NG" && boxes.length === 0) {
+      const msg = "An NG image must have at least one defect bounding box.";
+      setError(msg);
+      notify(msg, "error");
+      return;
+    }
+    const invalidBox = boxes.find((b) => !b.category_id || Number(b.category_id) <= 0);
+    if (result === "NG" && invalidBox) {
+      const msg = "Every defect box must have a valid defect category.";
+      setError(msg);
+      notify(msg, "error");
+      return;
+    }
+
     setSaving(true);
     try {
       const body = {
         result,
-        annotations: result === "NG" ? boxes.map((b) => ({
-          category_id: Number(b.category_id), x: b.x, y: b.y, width: b.width, height: b.height,
-        })) : [],
+        annotations: result === "NG" ? boxes.map(normalizeBoxForSave) : [],
       };
       const saved = await api.saveImageAnnotations(image.id, body);
+      setResult(saved.result ?? result);
       setBoxes(saved.annotations.map((b) => ({ ...b, category_id: String(b.category_id) })));
+      setSelectedIndex(null);
       notify("Annotations saved successfully");
       onSaved?.();
     } catch (err) {
+      setError(err.message);
       notify(err.message, "error");
     } finally {
       setSaving(false);
     }
   };
 
+  const selectedBox = selectedIndex !== null ? boxes[selectedIndex] : null;
+
   return (
     <div className="annotation-editor">
       <div className="annotation-toolbar">
-        <span className="muted">Draw a rectangle around each visible defect.</span>
+        <span className="muted">Draw boxes on empty space, drag boxes to move, or drag handles to resize.</span>
         <span className="muted num">{image.width} × {image.height} px</span>
       </div>
       <div className="annotation-canvas">
         <img src={assetUrl(image.file_url)} alt={image.original_filename} draggable="false" />
-        <svg viewBox="0 0 1 1" preserveAspectRatio="none"
-          onPointerDown={beginDraw} onPointerMove={moveDraw} onPointerUp={endDraw}
-          onPointerCancel={() => { start.current = null; setDrawing(null); }}
-          aria-label="Image annotation drawing surface">
-          {boxes.map((b, i) => (
-            <g key={b.id ?? i}>
-              <rect x={b.x} y={b.y} width={b.width} height={b.height} className="annotation-box" />
-              <text x={b.x + 0.006} y={Math.max(0.025, b.y - 0.008)} className="annotation-number">{i + 1}</text>
-            </g>
-          ))}
-          {drawing && <rect x={drawing.x} y={drawing.y} width={drawing.width} height={drawing.height} className="annotation-draft" />}
-        </svg>
+        <div
+          ref={overlayRef}
+          className={`annotation-overlay ${result === "OK" ? "is-ok" : ""}`}
+          onPointerDown={beginDraw}
+          onPointerMove={onPointerMove}
+          onPointerUp={endInteraction}
+          onPointerCancel={cancelInteraction}
+          aria-label="Image annotation drawing surface"
+        >
+          {boxes.map((b, i) => {
+            const isSelected = i === selectedIndex;
+            const cat = categories.find((c) => String(c.id) === String(b.category_id));
+            const tagInside = b.y < 0.06;
+            return (
+              <div
+                key={b.id ?? `box-${i}`}
+                className={`annotation-box-el ${isSelected ? "selected" : ""}`}
+                style={{
+                  left: `${b.x * 100}%`,
+                  top: `${b.y * 100}%`,
+                  width: `${b.width * 100}%`,
+                  height: `${b.height * 100}%`,
+                }}
+                onPointerDown={(e) => beginMove(e, i)}
+                data-box-index={i}
+              >
+                <span className={`annotation-box-tag ${tagInside ? "inside" : ""}`}>
+                  {i + 1}. {cat?.name ?? b.category_name ?? "Defect"}
+                </span>
+                {isSelected && HANDLES.map((h) => (
+                  <div
+                    key={h}
+                    className={`annotation-handle ${h}`}
+                    data-handle={h}
+                    onPointerDown={(e) => beginResize(e, i, h)}
+                  />
+                ))}
+              </div>
+            );
+          })}
+          {drawing && (
+            <div
+              className="annotation-draft-el"
+              style={{
+                left: `${drawing.x * 100}%`,
+                top: `${drawing.y * 100}%`,
+                width: `${drawing.width * 100}%`,
+                height: `${drawing.height * 100}%`,
+              }}
+            />
+          )}
+        </div>
       </div>
-      <div className="annotation-hint">{result === "NG" ? "Click and drag on the image to draw a defect box." : "This image is classified as OK. No defect boxes are needed."}</div>
+      <div className="annotation-hint">
+        {result === "NG"
+          ? "Click and drag to draw a box. Click a box to select, move, or resize using the 8 handles."
+          : "This image is classified as OK. No defect boxes are needed."}
+      </div>
+      {error && <div className="notice error" role="alert" style={{ marginBottom: 12 }}>{error}</div>}
       {loading ? <p className="muted">Loading annotation data…</p> : (
         <div className="annotation-controls">
           <label className="field">Image classification
-            <select value={result} onChange={(e) => { setResult(e.target.value); if (e.target.value === "OK") setBoxes([]); }}>
+            <select
+              value={result}
+              onChange={(e) => {
+                const nextResult = e.target.value;
+                setResult(nextResult);
+                setError(null);
+                if (nextResult === "OK") {
+                  setBoxes([]);
+                  setSelectedIndex(null);
+                }
+              }}
+            >
               <option value="NG">NG — Defective</option>
               <option value="OK">OK — Good</option>
             </select>
           </label>
-          {result === "NG" && <label className="field">Defect category for new boxes
-            <select value={categoryId} onChange={(e) => setCategoryId(e.target.value)} disabled={!categories.length}>
-              {categories.length === 0 && <option value="">No defect categories available</option>}
-              {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
-          </label>}
-          {result === "NG" && <div className="annotation-list">
-            <b>Defect boxes ({boxes.length})</b>
-            {boxes.map((b, i) => {
-              const cat = categories.find((c) => String(c.id) === String(b.category_id));
-              return <div className="annotation-row" key={b.id ?? i}>
-                <span>{i + 1}. {cat?.name ?? "Defect"}</span>
-                <button type="button" className="btn small danger" onClick={() => setBoxes((old) => old.filter((_, n) => n !== i))}>Remove</button>
-              </div>;
-            })}
-            {boxes.length === 0 && <span className="muted">No boxes drawn yet.</span>}
-          </div>}
-          <button className="btn primary" onClick={save} disabled={saving || (result === "NG" && boxes.length === 0)}>
-            {saving ? "Saving…" : "Save annotations"}
-          </button>
+          {result === "NG" && (
+            <label className="field">
+              {selectedBox ? `Selected box #${selectedIndex + 1} defect category` : "Defect category for new boxes"}
+              <select
+                value={selectedBox ? String(selectedBox.category_id) : categoryId}
+                onChange={(e) => {
+                  if (selectedBox) {
+                    updateBoxCategory(selectedIndex, e.target.value);
+                  } else {
+                    setCategoryId(e.target.value);
+                  }
+                }}
+                disabled={!categories.length}
+              >
+                {categories.length === 0 && <option value="">No defect categories available</option>}
+                {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            </label>
+          )}
+          {result === "NG" && (
+            <div className="annotation-list">
+              <div className="annotation-list-head">
+                <b>Defect boxes ({boxes.length})</b>
+                {boxes.length > 0 && (
+                  <button type="button" className="btn small" onClick={clearBoxes} disabled={saving}>
+                    Clear all
+                  </button>
+                )}
+              </div>
+              {boxes.map((b, i) => (
+                <div
+                  className={`annotation-row ${i === selectedIndex ? "selected" : ""}`}
+                  key={b.id ?? `row-${i}`}
+                  onClick={() => setSelectedIndex(i)}
+                >
+                  <span className="num">{i + 1}.</span>
+                  <select
+                    aria-label={`Box ${i + 1} category`}
+                    value={String(b.category_id)}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => updateBoxCategory(i, e.target.value)}
+                    disabled={!categories.length}
+                  >
+                    {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn small danger"
+                    onClick={(e) => { e.stopPropagation(); removeBox(i); }}
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+              {boxes.length === 0 && <span className="muted">No boxes drawn yet.</span>}
+            </div>
+          )}
+          <div className="annotation-actions">
+            {selectedBox && result === "NG" && (
+              <button
+                type="button"
+                className="btn danger"
+                onClick={() => removeBox(selectedIndex)}
+                disabled={saving}
+              >
+                Delete selected
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn primary"
+              onClick={save}
+              disabled={saving || (result === "NG" && boxes.length === 0)}
+            >
+              {saving ? "Saving…" : "Save annotations"}
+            </button>
+          </div>
         </div>
       )}
     </div>
