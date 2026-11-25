@@ -8,7 +8,7 @@ from backend.database.seed import seed_initial_data
 
 logger = logging.getLogger("app.database")
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 
@@ -113,6 +113,30 @@ CREATE TABLE IF NOT EXISTS inspection_records (
     created_at         TEXT NOT NULL DEFAULT ({_NOW})
 );
 CREATE INDEX IF NOT EXISTS idx_inspections_product ON inspection_records(product_id);
+
+-- Human-reviewed image-level classification and bounding-box annotations.
+CREATE TABLE IF NOT EXISTS image_annotation_sets (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    image_id    INTEGER NOT NULL UNIQUE REFERENCES dataset_images(id) ON DELETE CASCADE,
+    result      TEXT NOT NULL CHECK (result IN ('OK', 'NG')),
+    created_at  TEXT NOT NULL DEFAULT ({_NOW}),
+    updated_at  TEXT NOT NULL DEFAULT ({_NOW})
+);
+
+CREATE TABLE IF NOT EXISTS image_annotations (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    set_id      INTEGER NOT NULL REFERENCES image_annotation_sets(id) ON DELETE CASCADE,
+    category_id INTEGER NOT NULL REFERENCES defect_categories(id) ON DELETE RESTRICT,
+    x           REAL NOT NULL CHECK (x >= 0 AND x <= 1),
+    y           REAL NOT NULL CHECK (y >= 0 AND y <= 1),
+    width       REAL NOT NULL CHECK (width > 0 AND width <= 1),
+    height      REAL NOT NULL CHECK (height > 0 AND height <= 1),
+    created_at  TEXT NOT NULL DEFAULT ({_NOW}),
+    CHECK (x + width <= 1.000001),
+    CHECK (y + height <= 1.000001)
+);
+CREATE INDEX IF NOT EXISTS idx_image_annotations_set ON image_annotations(set_id);
+CREATE INDEX IF NOT EXISTS idx_image_annotations_category ON image_annotations(category_id);
 """
 
 TABLES = (
@@ -123,6 +147,8 @@ TABLES = (
     "training_jobs",
     "trained_models",
     "inspection_records",
+    "image_annotation_sets",
+    "image_annotations",
 )
 
 

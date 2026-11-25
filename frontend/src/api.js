@@ -53,6 +53,8 @@ export const api = {
   updateProduct: (id, body) => request(`/api/products/${id}`, { method: "PATCH", body }),
   deleteProduct: (id) => request(`/api/products/${id}`, { method: "DELETE" }),
   categories: (id) => request(`/api/products/${id}/categories`),
+  imageAnnotations: (id) => request(`/api/images/${id}/annotations`),
+  saveImageAnnotations: (id, body) => request(`/api/images/${id}/annotations`, { method: "PUT", body }),
 
   datasets: (productId) => request(`/api/datasets${qs({ product_id: productId })}`),
   createDataset: (body) => request("/api/datasets", { method: "POST", body }),

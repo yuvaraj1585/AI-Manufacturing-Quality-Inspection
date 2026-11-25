@@ -1,14 +1,152 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, assetUrl } from "../api.js";
 import { formatBytes, formatDate, STATUS_LABELS, useDebounced, useLoad, useNotice } from "../hooks.js";
 import { Empty, ErrorNote, Modal, PageHead, StatusChip } from "../components/ui.jsx";
 
 const PAGE = 24;
 
+function AnnotationEditor({ image, onSaved }) {
+  const notify = useNotice();
+  const [categories, setCategories] = useState([]);
+  const [result, setResult] = useState("NG");
+  const [boxes, setBoxes] = useState([]);
+  const [categoryId, setCategoryId] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [drawing, setDrawing] = useState(null);
+  const start = useRef(null);
+
+  useEffect(() => {
+    let alive = true;
+    Promise.all([api.categories(image.product_id), api.imageAnnotations(image.id)])
+      .then(([cats, saved]) => {
+        if (!alive) return;
+        const defects = cats.filter((c) => !c.is_ok);
+        setCategories(defects);
+        setCategoryId(defects[0] ? String(defects[0].id) : "");
+        if (saved.result) {
+          setResult(saved.result);
+          setBoxes(saved.annotations.map((b) => ({ ...b, category_id: String(b.category_id) })));
+        }
+      })
+      .catch((err) => notify(err.message, "error"))
+      .finally(() => alive && setLoading(false));
+    return () => { alive = false; };
+  }, [image.id, image.product_id, notify]);
+
+  const point = (event) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
+      y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)),
+    };
+  };
+  const beginDraw = (event) => {
+    if (result !== "NG" || !categoryId || loading || saving) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    start.current = point(event);
+    setDrawing({ ...start.current, width: 0, height: 0 });
+  };
+  const moveDraw = (event) => {
+    if (!start.current) return;
+    const p = point(event);
+    const x = Math.min(start.current.x, p.x);
+    const y = Math.min(start.current.y, p.y);
+    setDrawing({ x, y, width: Math.abs(p.x - start.current.x), height: Math.abs(p.y - start.current.y) });
+  };
+  const endDraw = (event) => {
+    if (!start.current) return;
+    const p = point(event);
+    const x = Math.min(start.current.x, p.x);
+    const y = Math.min(start.current.y, p.y);
+    const width = Math.abs(p.x - start.current.x);
+    const height = Math.abs(p.y - start.current.y);
+    if (width >= 0.008 && height >= 0.008) {
+      setBoxes((old) => [...old, { x, y, width, height, category_id: categoryId }]);
+    }
+    start.current = null;
+    setDrawing(null);
+  };
+  const save = async () => {
+    setSaving(true);
+    try {
+      const body = {
+        result,
+        annotations: result === "NG" ? boxes.map((b) => ({
+          category_id: Number(b.category_id), x: b.x, y: b.y, width: b.width, height: b.height,
+        })) : [],
+      };
+      const saved = await api.saveImageAnnotations(image.id, body);
+      setBoxes(saved.annotations.map((b) => ({ ...b, category_id: String(b.category_id) })));
+      notify("Annotations saved successfully");
+      onSaved?.();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="annotation-editor">
+      <div className="annotation-toolbar">
+        <span className="muted">Draw a rectangle around each visible defect.</span>
+        <span className="muted num">{image.width} × {image.height} px</span>
+      </div>
+      <div className="annotation-canvas">
+        <img src={assetUrl(image.file_url)} alt={image.original_filename} draggable="false" />
+        <svg viewBox="0 0 1 1" preserveAspectRatio="none"
+          onPointerDown={beginDraw} onPointerMove={moveDraw} onPointerUp={endDraw}
+          onPointerCancel={() => { start.current = null; setDrawing(null); }}
+          aria-label="Image annotation drawing surface">
+          {boxes.map((b, i) => (
+            <g key={b.id ?? i}>
+              <rect x={b.x} y={b.y} width={b.width} height={b.height} className="annotation-box" />
+              <text x={b.x + 0.006} y={Math.max(0.025, b.y - 0.008)} className="annotation-number">{i + 1}</text>
+            </g>
+          ))}
+          {drawing && <rect x={drawing.x} y={drawing.y} width={drawing.width} height={drawing.height} className="annotation-draft" />}
+        </svg>
+      </div>
+      <div className="annotation-hint">{result === "NG" ? "Click and drag on the image to draw a defect box." : "This image is classified as OK. No defect boxes are needed."}</div>
+      {loading ? <p className="muted">Loading annotation data…</p> : (
+        <div className="annotation-controls">
+          <label className="field">Image classification
+            <select value={result} onChange={(e) => { setResult(e.target.value); if (e.target.value === "OK") setBoxes([]); }}>
+              <option value="NG">NG — Defective</option>
+              <option value="OK">OK — Good</option>
+            </select>
+          </label>
+          {result === "NG" && <label className="field">Defect category for new boxes
+            <select value={categoryId} onChange={(e) => setCategoryId(e.target.value)} disabled={!categories.length}>
+              {categories.length === 0 && <option value="">No defect categories available</option>}
+              {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </label>}
+          {result === "NG" && <div className="annotation-list">
+            <b>Defect boxes ({boxes.length})</b>
+            {boxes.map((b, i) => {
+              const cat = categories.find((c) => String(c.id) === String(b.category_id));
+              return <div className="annotation-row" key={b.id ?? i}>
+                <span>{i + 1}. {cat?.name ?? "Defect"}</span>
+                <button type="button" className="btn small danger" onClick={() => setBoxes((old) => old.filter((_, n) => n !== i))}>Remove</button>
+              </div>;
+            })}
+            {boxes.length === 0 && <span className="muted">No boxes drawn yet.</span>}
+          </div>}
+          <button className="btn primary" onClick={save} disabled={saving || (result === "NG" && boxes.length === 0)}>
+            {saving ? "Saving…" : "Save annotations"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Detail({ image, onClose, onChanged }) {
   const notify = useNotice();
   const [sample, setSample] = useState(image.sample_id ?? "");
-
   const patch = async (body) => {
     try {
       await api.updateImage(image.id, body);
@@ -31,34 +169,29 @@ function Detail({ image, onClose, onChanged }) {
   };
 
   return (
-    <Modal label="Image details" onClose={onClose}>
-      <div className="modal-grid">
-        <img className="full" src={assetUrl(image.file_url)} alt={image.original_filename} />
-        <div className="stack">
-          <h2 style={{ wordBreak: "break-all" }}>{image.original_filename}</h2>
+    <Modal label="Image annotation" onClose={onClose}>
+      <div className="annotation-modal-head">
+        <div><h2>Annotate image</h2><p className="muted">{image.original_filename}</p></div>
+        <button className="btn" onClick={onClose}>Close</button>
+      </div>
+      <div className="modal-grid annotation-layout">
+        <AnnotationEditor image={image} onSaved={onChanged} />
+        <div className="stack annotation-details">
+          <h2>Image details</h2>
           <dl>
             <dt>Dimensions</dt><dd className="num">{image.width} × {image.height} px</dd>
             <dt>Format</dt><dd>{image.format}</dd>
             <dt>File size</dt><dd>{formatBytes(image.file_size)}</dd>
             <dt>Uploaded</dt><dd>{formatDate(image.uploaded_at)}</dd>
-            <dt>Stored as</dt><dd>{image.stored_filename}</dd>
+            <dt>Label status</dt><dd><StatusChip status={image.label_status} /></dd>
           </dl>
-          <label className="field">Label status
-            <select value={image.label_status} onChange={(e) => patch({ label_status: e.target.value })}>
-              {Object.entries(STATUS_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-            </select>
-          </label>
-          <p className="muted" style={{ fontSize: "0.85rem" }}>Defect annotation arrives in a later stage; until then the status can be set by hand.</p>
           <label className="field">Sample ID
             <div className="actions" style={{ flexWrap: "nowrap" }}>
               <input style={{ flex: 1 }} value={sample} maxLength={100} onChange={(e) => setSample(e.target.value)} />
               <button type="button" className="btn" onClick={() => patch({ sample_id: sample.trim() || null })}>Save</button>
             </div>
           </label>
-          <div className="actions">
-            <button className="btn danger" onClick={remove}>Delete image</button>
-            <button className="btn" onClick={onClose}>Close</button>
-          </div>
+          <div className="actions"><button className="btn danger" onClick={remove}>Delete image</button></div>
         </div>
       </div>
     </Modal>
@@ -87,7 +220,7 @@ export default function Gallery({ params }) {
 
   return (
     <div className="stack">
-      <PageHead title="Image gallery">Browse uploaded images. Select one to see its details, change its label status or delete it.</PageHead>
+      <PageHead title="Image gallery">Browse uploaded images, draw defect bounding boxes, classify images as OK or NG, and manage image records.</PageHead>
 
       <section className="panel">
         <div className="filters">

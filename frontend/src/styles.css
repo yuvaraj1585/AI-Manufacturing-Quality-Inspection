@@ -153,3 +153,22 @@ dd { margin: 0; word-break: break-all; }
   .grid-2, .modal-grid { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+
+/* Stage 4: manual image annotation */
+.annotation-modal-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 16px; }
+.annotation-modal-head p { margin-top: 3px; }
+.annotation-layout { grid-template-columns: minmax(0, 1.6fr) minmax(230px, 0.8fr); }
+.annotation-editor { min-width: 0; }
+.annotation-toolbar { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 0.85rem; margin-bottom: 8px; }
+.annotation-canvas { position: relative; width: 100%; background: #e3e7ea; line-height: 0; overflow: hidden; border-radius: 4px; }
+.annotation-canvas img { display: block; width: 100%; height: auto; object-fit: contain; user-select: none; }
+.annotation-canvas svg { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+.annotation-box { fill: rgba(220, 52, 45, 0.12); stroke: #d9342d; stroke-width: 0.004; vector-effect: non-scaling-stroke; }
+.annotation-draft { fill: rgba(29, 95, 168, 0.14); stroke: #1d5fa8; stroke-width: 0.004; stroke-dasharray: 0.012 0.006; vector-effect: non-scaling-stroke; }
+.annotation-number { fill: #fff; stroke: #b32620; stroke-width: 0.002; paint-order: stroke; font-size: 0.025; }
+.annotation-hint { color: var(--muted); font-size: 0.82rem; margin: 8px 0 14px; }
+.annotation-controls { display: grid; gap: 12px; }
+.annotation-list { display: grid; gap: 7px; font-size: 0.9rem; }
+.annotation-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 8px; background: #f4f6f7; border: 1px solid var(--line); border-radius: 4px; }
+.annotation-details { align-content: start; }

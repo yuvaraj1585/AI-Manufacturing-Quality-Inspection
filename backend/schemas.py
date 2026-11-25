@@ -223,3 +223,48 @@ class SplitPreviewOut(BaseModel):
     splits: dict[str, SplitBucket]
     groups_spanning_multiple_splits: int
     warnings: list[str]
+
+
+# ---- manual image annotation -------------------------------------------------------
+class BoundingBoxCreate(_Strict):
+    category_id: int = Field(..., gt=0)
+    x: float = Field(..., ge=0, le=1)
+    y: float = Field(..., ge=0, le=1)
+    width: float = Field(..., gt=0, le=1)
+    height: float = Field(..., gt=0, le=1)
+
+    @model_validator(mode="after")
+    def _inside_image(self):
+        if self.x + self.width > 1.000001 or self.y + self.height > 1.000001:
+            raise ValueError("Bounding box must stay inside the image.")
+        return self
+
+
+class ImageAnnotationSave(_Strict):
+    result: Literal["OK", "NG"]
+    annotations: list[BoundingBoxCreate] = Field(default_factory=list, max_length=200)
+
+    @model_validator(mode="after")
+    def _consistent_result(self):
+        if self.result == "OK" and self.annotations:
+            raise ValueError("An OK image cannot contain defect bounding boxes.")
+        if self.result == "NG" and not self.annotations:
+            raise ValueError("An NG image must have at least one defect bounding box.")
+        return self
+
+
+class BoundingBoxOut(BaseModel):
+    id: int
+    category_id: int
+    category_name: str
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+class ImageAnnotationOut(BaseModel):
+    image_id: int
+    result: Literal["OK", "NG"] | None
+    annotations: list[BoundingBoxOut]
+    updated_at: str | None
