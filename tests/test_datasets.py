@@ -5,7 +5,7 @@ def test_create_dataset_creates_folders(client, oil_filter, settings):
     response = client.post("/api/datasets", json={"product_id": oil_filter["id"], "name": "Night shift"})
     assert response.status_code == 201
     body = response.json()
-    assert body["product_name"] == "Automotive Oil Filter" and body["image_count"] == 0
+    assert body["product_name"] == oil_filter["name"] and body["image_count"] == 0
     folder = f"p{oil_filter['id']}/d{body['id']}"
     assert (settings.raw_dir / folder).is_dir()
     assert (settings.annotated_dir / folder).is_dir()

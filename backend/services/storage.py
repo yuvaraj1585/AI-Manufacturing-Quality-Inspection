@@ -37,6 +37,17 @@ class Storage:
     def thumbnail_dir(self, product_id: int, dataset_id: int) -> Path:
         return self.processed_dir(product_id, dataset_id) / "thumbnails"
 
+    def exports_dir(self, product_id: int, dataset_id: int) -> Path:
+        return self.processed_dir(product_id, dataset_id) / "exports"
+
+    def resolve_export_zip(self, product_id: int, dataset_id: int, export_id: str) -> Path:
+        """Resolve an export ZIP path inside the dataset's exports directory, preventing traversal."""
+        base = self.exports_dir(product_id, dataset_id).resolve()
+        candidate = (base / f"{export_id}.zip").resolve()
+        if candidate.parent != base:
+            raise ValueError("Path escapes the dataset exports directory")
+        return candidate
+
     def ensure_dataset_dirs(self, product_id: int, dataset_id: int) -> None:
         for path in (
             self.raw_dir(product_id, dataset_id),

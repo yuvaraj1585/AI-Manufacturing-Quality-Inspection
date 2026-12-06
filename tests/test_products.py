@@ -1,10 +1,12 @@
 def test_create_and_list_products(client):
+    assert client.get("/api/products").json() == []
     created = client.post("/api/products", json={"name": "Brake Pad", "description": "Friction pads"})
     assert created.status_code == 201
     body = created.json()
     assert body["slug"] == "brake-pad" and body["dataset_count"] == 0 and body["image_count"] == 0
+    assert client.post("/api/products", json={"name": "Tyre", "description": "Rubber tyre"}).status_code == 201
     names = [p["name"] for p in client.get("/api/products").json()]
-    assert "Brake Pad" in names and "Automotive Oil Filter" in names
+    assert names == ["Brake Pad", "Tyre"]
 
 
 def test_new_product_gets_ok_category(client):
@@ -29,7 +31,7 @@ def test_product_input_validation(client):
 
 def test_get_update_product(client, oil_filter):
     pid = oil_filter["id"]
-    assert client.get(f"/api/products/{pid}").json()["name"] == "Automotive Oil Filter"
+    assert client.get(f"/api/products/{pid}").json()["name"] == oil_filter["name"]
     updated = client.patch(f"/api/products/{pid}", json={"description": "New text"})
     assert updated.status_code == 200 and updated.json()["description"] == "New text"
     assert client.patch(f"/api/products/{pid}", json={}).status_code == 422

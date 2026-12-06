@@ -19,6 +19,7 @@ from backend.database.schema import initialize_database
 from backend.error_handlers import register_error_handlers
 from backend.logging_config import setup_logging
 from backend.routes import api_router
+from backend.services import filesystem_dataset_service, training_service
 
 logger = logging.getLogger("app.main")
 
@@ -37,6 +38,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         conn = connect(settings.database_path)
         try:
             initialize_database(conn)
+            filesystem_dataset_service.sync_filesystem_datasets(conn, settings)
+            training_service.reconcile_interrupted_jobs(conn)
         finally:
             conn.close()
         logger.info("application started", extra={"version": settings.app_version, "env": settings.environment})

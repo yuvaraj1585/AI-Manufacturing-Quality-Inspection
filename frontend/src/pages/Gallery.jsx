@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { api, assetUrl } from "../api.js";
-import { formatBytes, formatDate, STATUS_LABELS, useDebounced, useLoad, useNotice } from "../hooks.js";
-import { Empty, ErrorNote, Modal, PageHead, StatusChip } from "../components/ui.jsx";
+import { formatBytes, formatDate, navigate, STATUS_LABELS, useDebounced, useLoad, useNotice } from "../hooks.js";
+import { CheckCircleIcon, CloseIcon, TrashIcon, UploadIcon } from "../components/Icons.jsx";
+import { ConfirmModal, Empty, ErrorNote, LoadingBlock, Modal, PageHead, StatusChip } from "../components/ui.jsx";
 
 const PAGE = 24;
 const MIN_BOX = 0.01;
@@ -244,7 +245,7 @@ function AnnotationEditor({ image, onSaved }) {
     <div className="annotation-editor">
       <div className="annotation-toolbar">
         <span className="muted">Draw boxes on empty space, drag boxes to move, or drag handles to resize.</span>
-        <span className="muted num">{image.width} × {image.height} px</span>
+        <span className="chip num">{image.width} × {image.height} px</span>
       </div>
       <div className="annotation-canvas">
         <img src={assetUrl(image.file_url)} alt={image.original_filename} draggable="false" />
@@ -306,8 +307,8 @@ function AnnotationEditor({ image, onSaved }) {
           ? "Click and drag to draw a box. Click a box to select, move, or resize using the 8 handles."
           : "This image is classified as OK. No defect boxes are needed."}
       </div>
-      {error && <div className="notice error" role="alert" style={{ marginBottom: 12 }}>{error}</div>}
-      {loading ? <p className="muted">Loading annotation data…</p> : (
+      {error && <div className="note error" role="alert" style={{ marginBottom: 12 }}>{error}</div>}
+      {loading ? <LoadingBlock text="Loading annotation data…" /> : (
         <div className="annotation-controls">
           <label className="field">Image classification
             <select
@@ -326,6 +327,14 @@ function AnnotationEditor({ image, onSaved }) {
               <option value="OK">OK — Good</option>
             </select>
           </label>
+          {result === "NG" && categories.length === 0 && (
+            <div className="note warn">
+              No defect categories exist for this product yet.{" "}
+              <button type="button" className="btn small" onClick={() => navigate("products")}>
+                Add defect categories
+              </button>
+            </div>
+          )}
           {result === "NG" && (
             <label className="field">
               {selectedBox ? `Selected box #${selectedIndex + 1} defect category` : "Defect category for new boxes"}
@@ -391,7 +400,7 @@ function AnnotationEditor({ image, onSaved }) {
                 onClick={() => removeBox(selectedIndex)}
                 disabled={saving}
               >
-                Delete selected
+                <TrashIcon size={14} /> Delete selected
               </button>
             )}
             <button
@@ -400,7 +409,7 @@ function AnnotationEditor({ image, onSaved }) {
               onClick={save}
               disabled={saving || (result === "NG" && boxes.length === 0)}
             >
-              {saving ? "Saving…" : "Save annotations"}
+              <CheckCircleIcon size={15} /> {saving ? "Saving…" : "Save annotations"}
             </button>
           </div>
         </div>
@@ -409,9 +418,64 @@ function AnnotationEditor({ image, onSaved }) {
   );
 }
 
+function FilesystemDetail({ image, onClose }) {
+  return (
+    <Modal label="Filesystem dataset image" onClose={onClose}>
+      <div className="annotation-modal-head">
+        <div>
+          <h2>{image.original_filename}</h2>
+          <p className="muted">
+            {image.product_name} · {image.dataset_name}
+          </p>
+        </div>
+        <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
+          <CloseIcon size={16} />
+        </button>
+      </div>
+      <div className="modal-grid annotation-layout">
+        <div className="annotation-canvas" style={{ display: "grid", placeItems: "center", minHeight: 320 }}>
+          <img
+            src={assetUrl(image.file_url)}
+            alt={image.original_filename}
+            style={{ maxHeight: 540, width: "auto", maxWidth: "100%", margin: "0 auto" }}
+          />
+        </div>
+        <div className="stack annotation-details">
+          <h3>Image details</h3>
+          <dl>
+            <dt>Source</dt><dd><span className="chip ok">Filesystem · Read-only</span></dd>
+            <dt>Split</dt><dd><span className="chip">{image.split}</span></dd>
+            <dt>Class folder</dt>
+            <dd>
+              <span className={`chip ${image.label_result === "OK" ? "ok" : "ng"}`}>
+                {image.class_label} ({image.label_result})
+              </span>
+            </dd>
+            <dt>Dimensions</dt><dd className="num">{image.width} × {image.height} px</dd>
+            <dt>Format</dt><dd>{image.format}</dd>
+            <dt>File size</dt><dd>{formatBytes(image.file_size)}</dd>
+            <dt>Modified</dt><dd>{formatDate(image.uploaded_at)}</dd>
+            <dt>Dataset ref</dt><dd><code>{image.stored_filename}</code></dd>
+          </dl>
+          <div className="note">
+            This image belongs to a pre-split filesystem dataset and is kept read-only so training/validation/test splits remain intact.
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 function Detail({ image, onClose, onChanged }) {
   const notify = useNotice();
   const [sample, setSample] = useState(image.sample_id ?? "");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  if (image.source_type === "filesystem" || image.read_only) {
+    return <FilesystemDetail image={image} onClose={onClose} />;
+  }
+
   const patch = async (body) => {
     try {
       await api.updateImage(image.id, body);
@@ -422,28 +486,38 @@ function Detail({ image, onClose, onChanged }) {
     }
   };
   const remove = async () => {
-    if (!window.confirm(`Delete ${image.original_filename}? The file is removed from disk and cannot be recovered.`)) return;
+    setDeleting(true);
     try {
       await api.deleteImage(image.id);
       notify("Image deleted");
+      setConfirmDelete(false);
       onClose();
       onChanged();
     } catch (err) {
       notify(err.message, "error");
+      setConfirmDelete(false);
+    } finally {
+      setDeleting(false);
     }
   };
 
   return (
     <Modal label="Image annotation" onClose={onClose}>
       <div className="annotation-modal-head">
-        <div><h2>Annotate image</h2><p className="muted">{image.original_filename}</p></div>
-        <button className="btn" onClick={onClose}>Close</button>
+        <div>
+          <h2>Annotate image</h2>
+          <p className="muted">{image.original_filename}</p>
+        </div>
+        <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
+          <CloseIcon size={16} />
+        </button>
       </div>
       <div className="modal-grid annotation-layout">
         <AnnotationEditor image={image} onSaved={onChanged} />
         <div className="stack annotation-details">
-          <h2>Image details</h2>
+          <h3>Image details</h3>
           <dl>
+            <dt>Source</dt><dd><span className="chip">Uploaded</span></dd>
             <dt>Dimensions</dt><dd className="num">{image.width} × {image.height} px</dd>
             <dt>Format</dt><dd>{image.format}</dd>
             <dt>File size</dt><dd>{formatBytes(image.file_size)}</dd>
@@ -452,13 +526,27 @@ function Detail({ image, onClose, onChanged }) {
           </dl>
           <label className="field">Sample ID
             <div className="actions" style={{ flexWrap: "nowrap" }}>
-              <input style={{ flex: 1 }} value={sample} maxLength={100} onChange={(e) => setSample(e.target.value)} />
+              <input style={{ flex: 1 }} value={sample} maxLength={100} placeholder="Optional part ID" onChange={(e) => setSample(e.target.value)} />
               <button type="button" className="btn" onClick={() => patch({ sample_id: sample.trim() || null })}>Save</button>
             </div>
           </label>
-          <div className="actions"><button className="btn danger" onClick={remove}>Delete image</button></div>
+          <div className="actions" style={{ paddingTop: 6, borderTop: "1px solid var(--line)" }}>
+            <button className="btn danger" style={{ width: "100%" }} onClick={() => setConfirmDelete(true)}>
+              <TrashIcon size={14} /> Delete image
+            </button>
+          </div>
         </div>
       </div>
+
+      <ConfirmModal
+        open={confirmDelete}
+        title="Delete uploaded image"
+        message={`Delete "${image.original_filename}"? The file is removed from disk and cannot be recovered.`}
+        confirmLabel="Delete image"
+        busy={deleting}
+        onConfirm={remove}
+        onCancel={() => setConfirmDelete(false)}
+      />
     </Modal>
   );
 }
@@ -466,26 +554,53 @@ function Detail({ image, onClose, onChanged }) {
 export default function Gallery({ params }) {
   const products = useLoad(() => api.products(), []);
   const datasets = useLoad(() => api.datasets(), []);
-  const [f, setF] = useState({ product_id: "", dataset_id: params.dataset ?? "", label_status: "", format: "", search: "", sort: "newest" });
+  const [f, setF] = useState({
+    product_id: "",
+    dataset_id: params.dataset ?? "",
+    source_type: "",
+    split: "",
+    class_label: "",
+    label_status: "",
+    format: "",
+    search: "",
+    sort: "newest",
+  });
+  const [selectedUid, setSelectedUid] = useState(null);
   const [page, setPage] = useState(0);
-  const [selected, setSelected] = useState(null);
   const search = useDebounced(f.search);
 
-  useEffect(() => setPage(0), [f.product_id, f.dataset_id, f.label_status, f.format, search, f.sort]);
+  useEffect(() => setPage(0), [f.product_id, f.dataset_id, f.source_type, f.split, f.class_label, f.label_status, f.format, search, f.sort]);
 
   const { data, error, loading, reload } = useLoad(
     () => api.images({ ...f, search, limit: PAGE, offset: page * PAGE }),
-    [f.product_id, f.dataset_id, f.label_status, f.format, search, f.sort, page]
+    [f.product_id, f.dataset_id, f.source_type, f.split, f.class_label, f.label_status, f.format, search, f.sort, page]
   );
 
   const set = (key) => (e) => setF({ ...f, [key]: e.target.value, ...(key === "product_id" ? { dataset_id: "" } : {}) });
   const datasetOptions = (datasets.data ?? []).filter((d) => !f.product_id || String(d.product_id) === String(f.product_id));
+
+  // Discover available class names from registered filesystem datasets
+  const classOptions = Array.from(
+    new Set(
+      datasetOptions.flatMap((d) => (d.class_counts ? Object.keys(d.class_counts) : []))
+    )
+  ).sort();
+
   const pages = data ? Math.max(1, Math.ceil(data.total / PAGE)) : 1;
-  const current = data?.items.find((i) => i.id === selected);
+  const current = data?.items.find((i) => (i.uid ?? String(i.id)) === selectedUid);
 
   return (
     <div className="stack">
-      <PageHead title="Image gallery">Browse uploaded images, draw defect bounding boxes, classify images as OK or NG, and manage image records.</PageHead>
+      <PageHead
+        title="Image gallery"
+        actions={
+          <button className="btn primary" onClick={() => navigate("upload", f.dataset_id ? { dataset: f.dataset_id } : {})}>
+            <UploadIcon size={15} /> Upload images
+          </button>
+        }
+      >
+        Browse images across both uploaded datasets and registered filesystem splits (<code>train</code> / <code>val</code> / <code>test</code>), annotate defects, and inspect image metadata.
+      </PageHead>
 
       <section className="panel">
         <div className="filters">
@@ -495,7 +610,26 @@ export default function Gallery({ params }) {
           </select>
           <select aria-label="Dataset" value={f.dataset_id} onChange={set("dataset_id")}>
             <option value="">All datasets</option>
-            {datasetOptions.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+            {datasetOptions.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name} ({d.image_count.toLocaleString()})
+              </option>
+            ))}
+          </select>
+          <select aria-label="Source" value={f.source_type} onChange={set("source_type")}>
+            <option value="">All sources</option>
+            <option value="filesystem">Filesystem</option>
+            <option value="uploaded">Uploaded</option>
+          </select>
+          <select aria-label="Split" value={f.split} onChange={set("split")}>
+            <option value="">All splits</option>
+            <option value="train">Train</option>
+            <option value="val">Validation</option>
+            <option value="test">Test</option>
+          </select>
+          <select aria-label="Class label" value={f.class_label} onChange={set("class_label")}>
+            <option value="">All classes</option>
+            {classOptions.map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
           <select aria-label="Label status" value={f.label_status} onChange={set("label_status")}>
             <option value="">Any label status</option>
@@ -513,29 +647,42 @@ export default function Gallery({ params }) {
         </div>
 
         <ErrorNote error={error} onRetry={reload} />
-        {loading && !data && <p className="muted">Loading…</p>}
+        {loading && !data && <LoadingBlock text="Loading images…" />}
         {data && data.total === 0 && (
           <Empty title="No images match">Change the filters, or <a href="#/upload">upload images</a>.</Empty>
         )}
         {data && data.total > 0 && (
           <>
             <div className="gallery">
-              {data.items.map((img) => (
-                <button key={img.id} className="tile" onClick={() => setSelected(img.id)} aria-label={`Open ${img.original_filename}`}>
-                  <img className="thumb" loading="lazy" src={assetUrl(img.thumbnail_url)} alt="" />
-                  <span className="meta">
-                    <b title={img.original_filename}>{img.original_filename}</b>
-                    <span className="muted num">{img.width}×{img.height} · {formatBytes(img.file_size)}</span>
-                    <StatusChip status={img.label_status} />
-                  </span>
-                </button>
-              ))}
+              {data.items.map((img) => {
+                const key = img.uid ?? String(img.id);
+                const isFs = img.source_type === "filesystem";
+                return (
+                  <button key={key} className="tile" onClick={() => setSelectedUid(key)} aria-label={`Open ${img.original_filename}`}>
+                    <img className="thumb" loading="lazy" src={assetUrl(img.thumbnail_url)} alt="" />
+                    <span className="meta">
+                      <b title={img.original_filename}>{img.original_filename}</b>
+                      <span className="muted num" style={{ fontSize: "0.78rem" }}>{img.width}×{img.height} · {formatBytes(img.file_size)}</span>
+                      <div className="chips">
+                        {isFs ? (
+                          <>
+                            <span className="chip">{img.split}</span>
+                            <span className={`chip ${img.label_result === "OK" ? "ok" : "ng"}`}>{img.class_label}</span>
+                          </>
+                        ) : (
+                          <StatusChip status={img.label_status} />
+                        )}
+                      </div>
+                    </span>
+                  </button>
+                );
+              })}
             </div>
             <div className="pager">
-              <span className="muted num">{data.total} image{data.total === 1 ? "" : "s"}</span>
+              <span className="muted num">{data.total.toLocaleString()} image{data.total === 1 ? "" : "s"}</span>
               <div className="actions">
                 <button className="btn small" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</button>
-                <span className="num" style={{ alignSelf: "center" }}>Page {page + 1} of {pages}</span>
+                <span className="num" style={{ alignSelf: "center", fontSize: "0.86rem" }}>Page {page + 1} of {pages}</span>
                 <button className="btn small" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>Next</button>
               </div>
             </div>
@@ -543,7 +690,7 @@ export default function Gallery({ params }) {
         )}
       </section>
 
-      {current && <Detail image={current} onClose={() => setSelected(null)} onChanged={reload} />}
+      {current && <Detail image={current} onClose={() => setSelectedUid(null)} onChanged={reload} />}
     </div>
   );
 }

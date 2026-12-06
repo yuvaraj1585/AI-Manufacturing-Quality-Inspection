@@ -2,33 +2,60 @@
 .venv/
 venv/
 .env
+.env.*
+!.env.example
 __pycache__/
-*.pyc
+*.py[cod]
+*.pyo
+*.pyd
+$py.class
 .pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
 
 # Runtime data (kept out of git; folders are preserved with .gitkeep)
 data/*
 !data/.gitkeep
+*.db
+*.sqlite
+*.sqlite3
 logs/
+*.log
 datasets/raw/*
 datasets/annotated/*
 datasets/processed/*
 !datasets/*/.gitkeep
+dataset/
 trained_models/*
 !trained_models/.gitkeep
 inspection_results/*
 !inspection_results/.gitkeep
 reports/*
 !reports/.gitkeep
+runs/
+backend/training/reports/
 scripts/sample_images/
+
+# Model weights and training caches
+*.pt
+*.pth
+*.onnx
+*.engine
+*.cache
 
 # Frontend
 frontend/node_modules/
 frontend/dist/
+frontend/.vite/
 frontend/.env
+frontend/.env.*
+!frontend/.env.example
 
 # Editors / OS
 .vscode/
 .idea/
+*.swp
+*.swo
 Thumbs.db
 .DS_Store

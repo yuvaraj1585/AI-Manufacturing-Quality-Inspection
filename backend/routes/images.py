@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
@@ -62,18 +64,26 @@ def list_images(
     dataset_id: int | None = Query(None, gt=0),
     label_status: LabelStatus | None = None,
     format: ImageFormat | None = None,
+    split: Literal["train", "val", "test"] | None = None,
+    class_label: str | None = Query(None, max_length=100),
+    source_type: Literal["uploaded", "filesystem"] | None = None,
     search: str | None = Query(None, max_length=100, description="Matches original filename or sample id"),
     sort: str = Query("newest", pattern="^(newest|oldest|name|size)$"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     conn=Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ):
     return image_service.search_images(
         conn,
+        settings=settings,
         product_id=product_id,
         dataset_id=dataset_id,
         label_status=label_status,
         image_format=format,
+        split=split,
+        class_label=class_label.strip() if class_label else None,
+        source_type=source_type,
         text=search.strip() if search else None,
         sort=sort,
         limit=limit,

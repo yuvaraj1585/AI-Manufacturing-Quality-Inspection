@@ -58,22 +58,28 @@ def main():
 
         print("database")
         names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        check("all 7 tables exist", set(TABLES) <= names)
+        check("all 9 tables exist", set(TABLES) <= names)
         products = product_service.list_products(conn)
-        check("exactly one seeded product", len(products) == 1 and products[0]["slug"] == "oil-filter")
-        cats = product_service.list_categories(conn, products[0]["id"])
-        check("seed: OK + 6 defect categories", len(cats) == 7 and sum(c["is_ok"] for c in cats) == 1)
-        check("seed: defect names match spec", [c["name"] for c in cats[1:]] == [
-            "Surface Scratches", "Dent/Deformation", "Missing Rubber Seal", "Printing Defect", "Ink Leakage", "Crimping Defect"])
-        for table in ("dataset_images", "datasets", "training_jobs", "trained_models", "inspection_records"):
+        check("fresh database starts with zero products", len(products) == 0)
+        for table in ("products", "defect_categories", "dataset_images", "datasets", "training_jobs", "trained_models", "inspection_records"):
             check(f"no fake rows in {table}", conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0)
         check("foreign keys enforced", conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1)
 
         print("products")
-        pid = products[0]["id"]
+        rim = product_service.create_product(conn, "Car Tyre Rim", "Alloy wheel rim", sku="RIM-18")
+        pid = rim["id"]
+        check("create product with sku", rim["slug"] == "car-tyre-rim" and rim["sku"] == "RIM-18")
+        cats = product_service.list_categories(conn, pid)
+        check("new product gets OK category", len(cats) == 1 and cats[0]["is_ok"] is True)
+        scratch = product_service.create_category(conn, pid, "Scratch", "Surface scratch", False)
+        check("add defect category", scratch["name"] == "Scratch" and not scratch["is_ok"])
+        scratch_upd = product_service.update_category(conn, pid, scratch["id"], {"name": "Deep Scratch"})
+        check("update defect category", scratch_upd["name"] == "Deep Scratch")
+
         gasket = product_service.create_product(conn, "Brake Pad", "Friction pads")
-        check("create product", gasket["slug"] == "brake-pad" and gasket["id"] != pid)
+        check("create second product", gasket["slug"] == "brake-pad" and gasket["id"] != pid)
         check("new product gets OK category", len(product_service.list_categories(conn, gasket["id"])) == 1)
+        check("search products by name/sku", len(product_service.list_products(conn, search="RIM-18")) == 1)
         raises(ConflictError, product_service.create_product, conn, "brake pad")
         check("duplicate name (case-insensitive) rejected", True)
         updated = product_service.update_product(conn, gasket["id"], {"description": "Updated"})

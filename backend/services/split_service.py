@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import random
 
+from backend.config import Settings
 from backend.database import images as image_repo
 from backend.errors import ValidationFailed
-from backend.services import dataset_service
+from backend.services import dataset_service, filesystem_dataset_service
 
 SPLITS = ("train", "val", "test")
 
@@ -67,8 +68,43 @@ def plan_split(groups: list[list[int]], ratios: dict[str, float], seed: int) -> 
     return plan
 
 
-def preview_split(conn, dataset_id: int, train: float = 0.7, val: float = 0.2, test: float = 0.1, seed: int = 42) -> dict:
-    dataset_service.get_dataset(conn, dataset_id)
+def preview_split(
+    conn,
+    dataset_id: int,
+    train: float = 0.7,
+    val: float = 0.2,
+    test: float = 0.1,
+    seed: int = 42,
+    settings: Settings | None = None,
+) -> dict:
+    dataset = dataset_service.get_dataset(conn, dataset_id, settings)
+    if dataset.get("source_type") == "filesystem" and dataset.get("source_path"):
+        ds_dir = filesystem_dataset_service.resolve_dataset_path(dataset["source_path"], settings)
+        scanned = filesystem_dataset_service.inspect_filesystem_dataset(ds_dir)
+        total_images = scanned["total_images"]
+        splits_map = scanned["splits"]
+        actual_ratios = {
+            s: round(splits_map[s] / total_images, 4) if total_images else 0.0
+            for s in SPLITS
+        }
+        return {
+            "dataset_id": dataset_id,
+            "seed": seed,
+            "ratios": actual_ratios,
+            "total_images": total_images,
+            "total_groups": total_images,
+            "splits": {
+                name: {
+                    "images": splits_map.get(name, 0),
+                    "groups": splits_map.get(name, 0),
+                    "image_ids": [],
+                }
+                for name in SPLITS
+            },
+            "groups_spanning_multiple_splits": 0,
+            "warnings": [],
+        }
+
     ratios = {"train": train, "val": val, "test": test}
     if abs(sum(ratios.values()) - 1.0) > 1e-3:
         raise ValidationFailed("train, val and test ratios must add up to 1.0.", details=ratios)

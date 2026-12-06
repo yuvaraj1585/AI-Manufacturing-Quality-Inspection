@@ -1,0 +1,7 @@
+# NVIDIA CUDA GPU installation (Windows / Linux with CUDA 12.x drivers).
+# Installs CUDA-enabled PyTorch wheels first, then all standard requirements.
+# Adjust cu128 to cu124 or cu121 if your CUDA driver requires an older toolkit.
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch>=2.2
+torchvision>=0.17
+-r requirements.txt

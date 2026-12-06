@@ -16,10 +16,10 @@ APP_NAME = "AI Manufacturing Quality Inspection Platform"
 APP_VERSION = "0.3.0"
 
 PROJECT_OBJECTIVE = (
-    "Develop an AI-based vision inspection system capable of identifying and detecting "
-    "manufacturing defects in automotive oil filter components using image processing and "
-    "deep learning. The system should classify components as OK (Good) or NG (Defective), "
-    "and provide defect type and localization where applicable."
+    "Develop a dynamic multi-product AI-based vision inspection platform capable of identifying "
+    "and detecting manufacturing defects across diverse industrial products using image processing "
+    "and deep learning. Each product maintains independent defect categories, datasets, models, "
+    "and OK (Good) or NG (Defective) classifications with defect localization where applicable."
 )
 
 # Allowed upload types. Detected image format (from file content) -> canonical extension.

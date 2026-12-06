@@ -47,3 +47,44 @@ def insert_box(conn, set_id: int, box: dict) -> None:
            VALUES (?, ?, ?, ?, ?, ?)""",
         (set_id, box["category_id"], box["x"], box["y"], box["width"], box["height"]),
     )
+
+
+def get_for_dataset(conn, dataset_id: int) -> list[dict]:
+    """Retrieve all annotation sets and their bounding boxes for a dataset in two queries."""
+    set_rows = conn.execute(
+        """SELECT s.id, s.image_id, s.result, s.created_at, s.updated_at
+           FROM image_annotation_sets s
+           JOIN dataset_images i ON i.id = s.image_id
+           WHERE i.dataset_id = ?
+           ORDER BY s.image_id""",
+        (dataset_id,),
+    ).fetchall()
+    if not set_rows:
+        return []
+
+    sets_by_id: dict[int, dict] = {}
+    ordered_sets: list[dict] = []
+    for row in set_rows:
+        item = dict(row)
+        item["annotations"] = []
+        sets_by_id[item["id"]] = item
+        ordered_sets.append(item)
+
+    box_rows = conn.execute(
+        """SELECT a.id, a.set_id, a.category_id, c.name AS category_name,
+                  a.x, a.y, a.width, a.height
+           FROM image_annotations a
+           JOIN image_annotation_sets s ON s.id = a.set_id
+           JOIN dataset_images i ON i.id = s.image_id
+           LEFT JOIN defect_categories c ON c.id = a.category_id
+           WHERE i.dataset_id = ?
+           ORDER BY a.set_id, a.id""",
+        (dataset_id,),
+    ).fetchall()
+    for box in box_rows:
+        box_dict = dict(box)
+        set_id = box_dict.pop("set_id")
+        if set_id in sets_by_id:
+            sets_by_id[set_id]["annotations"].append(box_dict)
+
+    return ordered_sets

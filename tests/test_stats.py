@@ -3,10 +3,18 @@ from tests.conftest import png_part
 
 def test_stats_on_empty_database(client):
     body = client.get("/api/stats").json()
+    assert body["products"] == 0
     assert body["total_images"] == 0
     assert body["label_status_distribution"] == {"unlabelled": 0, "labelled": 0, "needs_review": 0}
     assert body["dimensions"]["min_width"] is None
-    assert body["images_per_product"][0]["image_count"] == 0
+    assert body["images_per_product"] == []
+
+    created = client.post("/api/products", json={"name": "Empty Product"}).json()
+    after = client.get("/api/stats").json()
+    assert after["products"] == 1
+    assert after["images_per_product"] == [
+        {"product_id": created["id"], "product_name": "Empty Product", "image_count": 0}
+    ]
 
 
 def test_dataset_statistics(client, oil_filter, dataset, make_image):
@@ -20,7 +28,7 @@ def test_dataset_statistics(client, oil_filter, dataset, make_image):
     assert stats["total_images"] == 3 and stats["total_size_bytes"] > 0
     assert stats["format_distribution"] == {"PNG": 1, "JPEG": 1, "WEBP": 1}
     assert stats["label_status_distribution"] == {"unlabelled": 2, "labelled": 1, "needs_review": 0}
-    assert stats["images_per_product"][0] == {"product_id": oil_filter["id"], "product_name": "Automotive Oil Filter", "image_count": 3}
+    assert stats["images_per_product"][0] == {"product_id": oil_filter["id"], "product_name": oil_filter["name"], "image_count": 3}
     assert stats["images_per_dataset"][0]["image_count"] == 3
     assert stats["dimensions"]["min_width"] == 64 and stats["dimensions"]["max_width"] == 100
     assert stats["dimensions"]["common_resolutions"][0] == {"width": 64, "height": 48, "count": 2}

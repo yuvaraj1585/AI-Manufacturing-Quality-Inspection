@@ -11,9 +11,10 @@ from typing import BinaryIO
 from PIL import Image, ImageOps
 
 from backend.config import Settings
+from backend.database import datasets as dataset_repo
 from backend.database import images as repo
 from backend.errors import AppError, ConflictError, NotFoundError, StorageError, ValidationFailed
-from backend.services import dataset_service
+from backend.services import dataset_service, filesystem_dataset_service
 from backend.services.image_validation import read_limited, validate_image
 from backend.services.storage import Storage
 from backend.utils import clean_original_filename, utc_now_iso
@@ -25,6 +26,9 @@ THUMB_MIN, THUMB_MAX = 32, 1024
 
 def to_public(image: dict, duplicate_of: int | None = None) -> dict:
     data = dict(image)
+    data["uid"] = f"db:{image['id']}"
+    data["source_type"] = "uploaded"
+    data["read_only"] = False
     data["file_url"] = f"/api/images/{image['id']}/file"
     data["thumbnail_url"] = f"/api/images/{image['id']}/thumbnail"
     data["duplicate_of"] = duplicate_of
@@ -59,6 +63,14 @@ def _write_unique(directory: Path, extension: str, data: bytes) -> Path:
     raise StorageError("Could not generate a unique filename. Please retry.")
 
 
+def _require_writable_dataset(dataset: dict) -> None:
+    if dataset.get("source_type") == "filesystem" or dataset.get("is_read_only"):
+        raise ConflictError(
+            f"Dataset '{dataset['name']}' is a read-only filesystem dataset. Create or select an uploaded dataset to upload new images.",
+            code="dataset_read_only",
+        )
+
+
 def upload_image(
     conn: sqlite3.Connection,
     settings: Settings,
@@ -67,6 +79,7 @@ def upload_image(
     fileobj: BinaryIO,
     sample_id: str | None = None,
 ) -> dict:
+    _require_writable_dataset(dataset)
     display_name = clean_original_filename(filename)
     sample_id = _clean_sample_id(sample_id)
     data = read_limited(fileobj, settings.max_upload_bytes, display_name)
@@ -106,7 +119,8 @@ def upload_image(
 
 
 def upload_images(conn, settings: Settings, dataset_id: int, files: list[tuple[str | None, BinaryIO]], sample_id=None) -> dict:
-    dataset = dataset_service.get_dataset(conn, dataset_id)
+    dataset = dataset_service.get_dataset(conn, dataset_id, settings)
+    _require_writable_dataset(dataset)
     if len(files) > settings.max_batch_files:
         raise ValidationFailed(
             f"Too many files: {len(files)}. Upload at most {settings.max_batch_files} files at a time.",
@@ -132,7 +146,7 @@ def upload_images(conn, settings: Settings, dataset_id: int, files: list[tuple[s
 
 
 def upload_single(conn, settings: Settings, dataset_id: int, filename: str | None, fileobj: BinaryIO, sample_id=None) -> dict:
-    dataset = dataset_service.get_dataset(conn, dataset_id)
+    dataset = dataset_service.get_dataset(conn, dataset_id, settings)
     return upload_image(conn, settings, dataset, filename, fileobj, sample_id)
 
 
@@ -147,10 +161,109 @@ def get_public_image(conn, image_id: int) -> dict:
     return to_public(get_image(conn, image_id))
 
 
-def search_images(conn, **filters) -> dict:
-    limit, offset = filters.get("limit", 50), filters.get("offset", 0)
-    rows, total = repo.search(conn, **filters)
-    return {"items": [to_public(r) for r in rows], "total": total, "limit": limit, "offset": offset}
+def _enrich_uploaded_gallery_rows(conn, rows: list[dict]) -> list[dict]:
+    if not rows:
+        return []
+    ds_rows = {d["id"]: d["name"] for d in conn.execute("SELECT id, name FROM datasets").fetchall()}
+    prod_rows = {p["id"]: p["name"] for p in conn.execute("SELECT id, name FROM products").fetchall()}
+    ann_rows = {
+        r["image_id"]: r["result"]
+        for r in conn.execute("SELECT image_id, result FROM image_annotation_sets").fetchall()
+    }
+    enriched = []
+    for r in rows:
+        item = to_public(r)
+        item["dataset_name"] = ds_rows.get(r["dataset_id"])
+        item["product_name"] = prod_rows.get(r["product_id"])
+        item["label_result"] = ann_rows.get(r["id"])
+        enriched.append(item)
+    return enriched
+
+
+def search_images(
+    conn,
+    *,
+    settings: Settings | None = None,
+    product_id: int | None = None,
+    dataset_id: int | None = None,
+    label_status: str | None = None,
+    image_format: str | None = None,
+    split: str | None = None,
+    class_label: str | None = None,
+    source_type: str | None = None,
+    text: str | None = None,
+    sort: str = "newest",
+    limit: int = 50,
+    offset: int = 0,
+) -> dict:
+    include_uploaded = source_type in (None, "uploaded") and not split and not class_label
+    include_fs = source_type in (None, "filesystem") and settings is not None
+
+    if dataset_id is not None:
+        ds = dataset_repo.get(conn, dataset_id)
+        if ds and ds.get("source_type") == "filesystem":
+            include_uploaded = False
+        elif ds and ds.get("source_type") != "filesystem":
+            include_fs = False
+
+    if not include_fs:
+        if not include_uploaded:
+            return {"items": [], "total": 0, "limit": limit, "offset": offset}
+        rows, total = repo.search(
+            conn,
+            product_id=product_id,
+            dataset_id=dataset_id,
+            label_status=label_status,
+            image_format=image_format,
+            text=text,
+            sort=sort,
+            limit=limit,
+            offset=offset,
+        )
+        return {"items": _enrich_uploaded_gallery_rows(conn, rows), "total": total, "limit": limit, "offset": offset}
+
+    fs_items = filesystem_dataset_service.list_filesystem_images(
+        conn,
+        settings,
+        product_id=product_id,
+        dataset_id=dataset_id,
+        label_status=label_status,
+        image_format=image_format,
+        split=split,
+        class_label=class_label,
+        text=text,
+    )
+
+    uploaded_items: list[dict] = []
+    if include_uploaded:
+        rows, _ = repo.search(
+            conn,
+            product_id=product_id,
+            dataset_id=dataset_id,
+            label_status=label_status,
+            image_format=image_format,
+            text=text,
+            sort=sort,
+            limit=10000,
+            offset=0,
+        )
+        uploaded_items = _enrich_uploaded_gallery_rows(conn, rows)
+
+    combined = uploaded_items + fs_items
+    if sort == "oldest":
+        combined.sort(key=lambda x: (x.get("uploaded_at", ""), x.get("original_filename", "")))
+    elif sort == "name":
+        combined.sort(key=lambda x: (x.get("original_filename", "").lower(), x.get("uid", "")))
+    elif sort == "size":
+        combined.sort(key=lambda x: (-int(x.get("file_size", 0)), x.get("original_filename", "")))
+    else:  # newest
+        combined.sort(key=lambda x: (x.get("uploaded_at", ""), x.get("id") or 0, x.get("original_filename", "")), reverse=True)
+
+    total = len(combined)
+    page = combined[offset : offset + limit]
+    for item in page:
+        item.pop("_sort_ts", None)
+    return {"items": page, "total": total, "limit": limit, "offset": offset}
 
 
 def update_image(conn, image_id: int, fields: dict) -> dict:
@@ -231,7 +344,18 @@ def thumbnail_path(conn, settings: Settings, image_id: int, size: int = 256) -> 
 
 def consistency_check(conn, settings: Settings, dataset_id: int) -> dict:
     """Compare database records with files on disk for one dataset (read-only)."""
-    dataset = dataset_service.get_dataset(conn, dataset_id)
+    dataset = dataset_service.get_dataset(conn, dataset_id, settings)
+    if dataset.get("source_type") == "filesystem" and dataset.get("source_path"):
+        ds_dir = filesystem_dataset_service.resolve_dataset_path(dataset["source_path"], settings)
+        scanned = filesystem_dataset_service.inspect_filesystem_dataset(ds_dir)
+        missing = [] if scanned["exists"] else [{"image_id": 0, "stored_filename": dataset["source_path"]}]
+        return {
+            "dataset_id": dataset_id,
+            "records_checked": scanned["total_images"],
+            "missing_files": missing,
+            "orphan_files": [],
+            "consistent": scanned["exists"] and scanned["total_images"] > 0,
+        }
     storage = Storage(settings)
     rows = repo.for_dataset(conn, dataset_id)
 

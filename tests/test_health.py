@@ -8,8 +8,11 @@ def test_health_check(client):
 def test_info_endpoint_is_honest_about_unbuilt_features(client):
     body = client.get("/api/info").json()
     assert body["upload"]["allowed_extensions"] == [".jpg", ".jpeg", ".png", ".webp"]
-    assert body["features"]["training"] == "not_implemented"
+    assert body["features"]["training"] == "available"
+    assert body["features"]["model_management"] == "available"
+    assert body["features"]["image_inspection"] == "available"
     assert body["features"]["image_upload"] == "available"
+    assert body["features"]["live_camera_inspection"] == "not_implemented"
     assert "OK (Good) or NG (Defective)" in body["objective"]
 
 

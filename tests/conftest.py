@@ -39,8 +39,24 @@ def make_image():
 
 @pytest.fixture()
 def oil_filter(client):
-    products = client.get("/api/products").json()
-    return next(p for p in products if p["slug"] == "oil-filter")
+    """Create a test product with sample defect categories via the API."""
+    resp = client.post(
+        "/api/products",
+        json={
+            "name": "Test Industrial Component",
+            "description": "Test product created by fixture",
+            "sku": "TEST-001",
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    product = resp.json()
+    for name in ("Scratch", "Dent", "Crack"):
+        cat_resp = client.post(
+            f"/api/products/{product['id']}/categories",
+            json={"name": name, "description": f"{name} defect", "is_ok": False},
+        )
+        assert cat_resp.status_code == 201, cat_resp.text
+    return product
 
 
 @pytest.fixture()

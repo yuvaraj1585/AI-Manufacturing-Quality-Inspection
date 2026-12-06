@@ -1,4 +1,4 @@
-"""Aggregate queries for dataset statistics."""
+"""Aggregate queries for dataset, model, and inspection statistics."""
 from __future__ import annotations
 
 LABEL_STATUSES = ("unlabelled", "labelled", "needs_review")
@@ -48,6 +48,34 @@ def compute(conn, product_id: int | None = None, dataset_id: int | None = None) 
         )
     ]
 
+    # Class distribution from DB annotations (OK/NG + defect category names)
+    class_dist: dict[str, int] = {}
+    ok_row = conn.execute(
+        f"""
+        SELECT COUNT(*) FROM image_annotation_sets s
+        JOIN dataset_images i ON i.id = s.image_id
+        {clause}{' AND ' if clause else ' WHERE '}s.result = 'OK'
+        """,
+        params,
+    ).fetchone()
+    if ok_row and ok_row[0]:
+        class_dist["good"] = int(ok_row[0])
+
+    ng_rows = conn.execute(
+        f"""
+        SELECT dc.name AS name, COUNT(DISTINCT i.id) AS n
+        FROM image_annotations a
+        JOIN image_annotation_sets s ON s.id = a.set_id
+        JOIN dataset_images i ON i.id = s.image_id
+        JOIN defect_categories dc ON dc.id = a.category_id
+        {clause}{' AND ' if clause else ' WHERE '}s.result = 'NG'
+        GROUP BY dc.name
+        """,
+        params,
+    ).fetchall()
+    for r in ng_rows:
+        class_dist[r["name"]] = class_dist.get(r["name"], 0) + int(r["n"])
+
     # Per-product / per-dataset counts include empty entries (LEFT JOIN) within the scope.
     prod_where, prod_params = "", []
     if product_id is not None:
@@ -88,11 +116,15 @@ def compute(conn, product_id: int | None = None, dataset_id: int | None = None) 
     n = totals["n"]
     return {
         "total_images": n,
+        "uploaded_images": n,
+        "filesystem_images": 0,
         "total_size_bytes": totals["bytes"],
         "images_per_product": per_product,
         "images_per_dataset": per_dataset,
         "format_distribution": formats,
         "label_status_distribution": statuses,
+        "split_distribution": {"train": 0, "val": 0, "test": 0},
+        "class_distribution": class_dist,
         "dimensions": {
             "min_width": totals["min_w"],
             "max_width": totals["max_w"],
@@ -105,8 +137,68 @@ def compute(conn, product_id: int | None = None, dataset_id: int | None = None) 
     }
 
 
+def inspection_stats(conn, product_id: int | None = None) -> dict:
+    clause = " WHERE ir.product_id = ?" if product_id is not None else ""
+    params = [product_id] if product_id is not None else []
+    summary_row = conn.execute(
+        f"""
+        SELECT COUNT(*) AS total,
+               COALESCE(SUM(CASE WHEN ir.result = 'OK' THEN 1 ELSE 0 END), 0) AS ok_count,
+               COALESCE(SUM(CASE WHEN ir.result = 'NG' THEN 1 ELSE 0 END), 0) AS ng_count
+        FROM inspection_records ir{clause}
+        """,
+        params,
+    ).fetchone()
+
+    recent_rows = conn.execute(
+        f"""
+        SELECT ir.id, ir.product_id, p.name AS product_name, ir.result, ir.predicted_class,
+               ir.confidence, ir.inspected_at, tm.name AS model_name, tm.version AS model_version
+        FROM inspection_records ir
+        JOIN products p ON p.id = ir.product_id
+        LEFT JOIN trained_models tm ON tm.id = ir.trained_model_id
+        {clause}
+        ORDER BY ir.inspected_at DESC, ir.id DESC
+        LIMIT 8
+        """,
+        params,
+    ).fetchall()
+    recent = []
+    for r in recent_rows:
+        item = dict(r)
+        item["image_url"] = f"/api/inspections/{item['id']}/image"
+        recent.append(item)
+
+    trend_rows = conn.execute(
+        f"""
+        SELECT substr(ir.inspected_at, 1, 10) AS date,
+               COUNT(*) AS total,
+               COALESCE(SUM(CASE WHEN ir.result = 'OK' THEN 1 ELSE 0 END), 0) AS ok_count,
+               COALESCE(SUM(CASE WHEN ir.result = 'NG' THEN 1 ELSE 0 END), 0) AS ng_count
+        FROM inspection_records ir
+        {clause}
+        GROUP BY substr(ir.inspected_at, 1, 10)
+        ORDER BY date ASC
+        LIMIT 30
+        """,
+        params,
+    ).fetchall()
+
+    return {
+        "inspection_summary": dict(summary_row) if summary_row else {"total": 0, "ok_count": 0, "ng_count": 0},
+        "recent_inspections": recent,
+        "inspection_trends": [dict(r) for r in trend_rows],
+    }
+
+
 def entity_counts(conn) -> dict:
     return {
         "products": conn.execute("SELECT COUNT(*) FROM products").fetchone()[0],
         "datasets": conn.execute("SELECT COUNT(*) FROM datasets").fetchone()[0],
+        "uploaded_datasets": conn.execute("SELECT COUNT(*) FROM datasets WHERE source_type != 'filesystem'").fetchone()[0],
+        "filesystem_datasets": conn.execute("SELECT COUNT(*) FROM datasets WHERE source_type = 'filesystem'").fetchone()[0],
+        "defect_categories": conn.execute("SELECT COUNT(*) FROM defect_categories").fetchone()[0],
+        "trained_models": conn.execute("SELECT COUNT(*) FROM trained_models").fetchone()[0],
+        "active_models": conn.execute("SELECT COUNT(*) FROM trained_models WHERE is_active = 1").fetchone()[0],
+        "inspection_records": conn.execute("SELECT COUNT(*) FROM inspection_records").fetchone()[0],
     }

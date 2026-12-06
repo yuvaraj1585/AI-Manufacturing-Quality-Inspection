@@ -10,17 +10,35 @@ FROM datasets d JOIN products p ON p.id = d.product_id
 """
 
 
-def insert(conn: sqlite3.Connection, product_id: int, name: str, description: str, now: str) -> int:
+def _row_to_dict(row) -> dict:
+    d = dict(row)
+    d["source_type"] = d.get("source_type") or "uploaded"
+    d["is_read_only"] = bool(d.get("is_read_only"))
+    return d
+
+
+def insert(
+    conn: sqlite3.Connection,
+    product_id: int,
+    name: str,
+    description: str,
+    now: str,
+    *,
+    source_type: str = "uploaded",
+    source_path: str | None = None,
+    is_read_only: bool = False,
+) -> int:
     cur = conn.execute(
-        "INSERT INTO datasets (product_id, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-        (product_id, name, description, now, now),
+        "INSERT INTO datasets (product_id, name, description, source_type, source_path, is_read_only, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (product_id, name, description, source_type, source_path, 1 if is_read_only else 0, now, now),
     )
     return cur.lastrowid
 
 
 def get(conn, dataset_id: int) -> dict | None:
     row = conn.execute(_SELECT + " WHERE d.id = ?", (dataset_id,)).fetchone()
-    return dict(row) if row else None
+    return _row_to_dict(row) if row else None
 
 
 def list_all(conn, product_id: int | None = None) -> list[dict]:
@@ -29,7 +47,7 @@ def list_all(conn, product_id: int | None = None) -> list[dict]:
         sql += " WHERE d.product_id = ?"
         params.append(product_id)
     sql += " ORDER BY p.name COLLATE NOCASE, d.name COLLATE NOCASE"
-    return [dict(r) for r in conn.execute(sql, params).fetchall()]
+    return [_row_to_dict(r) for r in conn.execute(sql, params).fetchall()]
 
 
 def name_taken(conn, product_id: int, name: str, exclude_id: int | None = None) -> bool:
